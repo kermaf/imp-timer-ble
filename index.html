@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMP Countdown Timer</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --fg: #1d2230; --muted: #6b7280; --line: #e3e5ea;
+    --accent: #2563eb; --ok: #16a34a; --warn: #d97706; --bad: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #11141b; --card: #1a1f2a; --fg: #e6e8ee; --muted: #9aa1b1; --line: #2a3040; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--fg); }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .badge { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--line); font-weight: 600; text-transform: uppercase; }
+  .badge.running { background: var(--ok); color: #fff; }
+  .badge.paused { background: var(--warn); color: #fff; }
+  .badge.finished { background: var(--bad); color: #fff; }
+  .time { font-size: clamp(48px, 16vw, 96px); font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .time.finished { color: var(--bad); animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
+  .sub { text-align: center; color: var(--muted); min-height: 1.4em; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 12px 0 16px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
+  .bar.accel > div { background: var(--warn); }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 10px 18px; cursor: pointer;
+           background: var(--accent); color: #fff; min-width: 96px; }
+  button.secondary { background: var(--line); color: var(--fg); }
+  button.danger { background: var(--bad); }
+  button:disabled { opacity: .35; cursor: not-allowed; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 16px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  label.inline { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); }
+  input, select { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); width: 100%; }
+  input[type=color] { padding: 2px; height: 40px; }
+  input[type=checkbox] { width: auto; }
+  input:disabled, select:disabled { opacity: .5; }
+  .hms { display: flex; gap: 6px; align-items: center; }
+  .hms input { text-align: center; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .note { font-size: 12px; color: var(--muted); }
+  .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+  canvas { width: 100%; height: 180px; display: block; }
+  #banner { display: none; background: var(--bad); color: #fff; padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
+  #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: calc(100% - 32px);
+           background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+  #toast.error { background: var(--bad); color: #fff; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>IMP Countdown Timer <span id="badge" class="badge">…</span></h1>
+  <div id="banner">Connection to the device lost – retrying…</div>
+
+  <section class="card" id="ble-card" hidden>
+    <h2>Bluetooth</h2>
+    <p id="ble-msg">This page controls the timer over Bluetooth LE. Switch the device on and connect.</p>
+    <div class="buttons"><button id="b-connect">Connect via Bluetooth</button></div>
+  </section>
+
+  <section class="card">
+    <div id="time" class="time">--:--</div>
+    <div id="sub" class="sub"></div>
+    <div id="bar" class="bar"><div></div></div>
+    <div class="buttons">
+      <button id="b-start">Start</button>
+      <button id="b-pause" class="secondary">Pause</button>
+      <button id="b-resume">Resume</button>
+      <button id="b-stop" class="secondary">Stop</button>
+      <button id="b-ack" class="danger">Acknowledge</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Settings</h2>
+    <form id="form" autocomplete="off">
+      <div class="grid">
+        <label>Duration (h : m : s)
+          <span class="hms">
+            <input id="dur-h" type="number" min="0" max="24" class="timing">:
+            <input id="dur-m" type="number" min="0" max="59" class="timing">:
+            <input id="dur-s" type="number" min="0" max="59" class="timing">
+          </span>
+        </label>
+        <label>Speed-up starts at (seconds remaining)
+          <input id="accel" type="number" min="0" step="0.1" class="timing">
+        </label>
+        <label>Acceleration curve
+          <select id="curve" class="timing">
+            <option value="exp">Exponential</option>
+            <option value="linear">Linear</option>
+            <option value="steps">Steps (phases)</option>
+          </select>
+        </label>
+        <label>Number of phases
+          <input id="steps" type="number" min="2" max="10" class="timing">
+        </label>
+        <label>Normal blink period (ms)
+          <input id="base" type="number" min="100" max="5000" step="10" class="timing">
+        </label>
+        <label>Fastest blink period (ms)
+          <input id="min" type="number" min="50" max="5000" step="10" class="timing">
+        </label>
+        <label>LED on-time (% of period)
+          <input id="duty" type="number" min="5" max="95" class="timing">
+        </label>
+        <label>LED colour
+          <input id="color" type="color">
+        </label>
+        <label>Volume <span id="vol-val"></span>
+          <span class="row">
+            <input id="volume" type="range" min="0" max="100">
+            <button type="button" id="b-test" class="secondary" title="Short beep (only when idle)">Test</button>
+          </span>
+        </label>
+        <label>End signal
+          <select id="end">
+            <option value="rapid">Rapid beeping</option>
+            <option value="long">Long tone</option>
+          </select>
+        </label>
+        <label>Alarm duration (s, 0 = until acknowledged)
+          <input id="alarm" type="number" min="0" max="300" class="timing">
+        </label>
+        <label class="inline"><input id="beep-always" type="checkbox"> Beep during the whole countdown</label>
+      </div>
+      <p class="note" id="lock-note" hidden>Timing settings are locked while the countdown is running – stop it to change them.
+        Colour, volume and end signal can be changed any time.</p>
+      <h2 style="margin-top:16px">Blink period over time</h2>
+      <canvas id="chart" width="700" height="180"></canvas>
+      <div class="actions">
+        <button type="button" id="b-reset" class="secondary">Discard changes</button>
+        <button type="submit" id="b-save">Save</button>
+      </div>
+    </form>
+  </section>
+
+  <footer id="info"></footer>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+/* Transport: served by the device over HTTP -> fetch(); opened over HTTPS (e.g. GitHub
+ * Pages) or with ?ble -> Bluetooth LE (WebBluetooth needs a secure context). */
+const BLE = location.protocol === "https:" || new URLSearchParams(location.search).has("ble");
+const POLL_MS = BLE ? 500 : 250, OFFLINE_AFTER = 3;
+
+let state = null;        // last /api/state
+let stateAt = 0;         // performance.now() when it arrived
+let config = null;       // last saved configuration
+let failures = 0;
+let dirty = false;       // form edited but not saved
+
+/* ---------- API ---------- */
+function api(method, path, body) {
+  return BLE ? bleApi(method, path, body) : httpApi(method, path, body);
+}
+
+async function httpApi(method, path, body) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(path, {
+      method, signal: ctrl.signal,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/* Bluetooth LE: the same JSON API over one GATT service (main/ble_gatt.h).
+ * Write {"id","method","path","body"} to the request characteristic, then read
+ * {"id","status","body"} from the response characteristic. Requests are serialized. */
+const BLE_SVC = "6e4a0001-5f3c-4b8e-9d2a-1c7b3e5a9f10";
+const BLE_REQ = "6e4a0002-5f3c-4b8e-9d2a-1c7b3e5a9f10";
+const BLE_RESP = "6e4a0003-5f3c-4b8e-9d2a-1c7b3e5a9f10";
+const ble = { device: null, req: null, resp: null, queue: Promise.resolve(), id: 0 };
+
+function withTimeout(promise, ms) {
+  let t;
+  const timeout = new Promise((_, reject) => (t = setTimeout(() => reject(new Error("Bluetooth timeout")), ms)));
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
+
+function bleApi(method, path, body) {
+  const run = async () => {
+    if (!ble.req) throw new Error("Not connected");
+    const id = ++ble.id;
+    const text = JSON.stringify({ id, method, path, body });
+    await ble.req.writeValueWithResponse(new TextEncoder().encode(text));
+    const resp = JSON.parse(new TextDecoder().decode(await ble.resp.readValue()));
+    if (resp.id !== id) throw new Error("Bluetooth: unexpected response");
+    if (resp.status >= 400) throw new Error((resp.body && resp.body.error) || `Error ${resp.status}`);
+    return resp.body;
+  };
+  const p = ble.queue.then(() => withTimeout(run(), 4000));
+  ble.queue = p.catch(() => {});
+  return p;
+}
+
+async function bleConnectGatt() {
+  const server = await ble.device.gatt.connect();
+  const svc = await server.getPrimaryService(BLE_SVC);
+  ble.req = await svc.getCharacteristic(BLE_REQ);
+  ble.resp = await svc.getCharacteristic(BLE_RESP);
+}
+
+async function bleConnect() {
+  try {
+    ble.device = await navigator.bluetooth.requestDevice({ filters: [{ services: [BLE_SVC] }] });
+    ble.device.addEventListener("gattserverdisconnected", bleReconnect);
+    $("ble-msg").textContent = `Connecting to ${ble.device.name || "device"}…`;
+    await bleConnectGatt();
+    $("ble-card").hidden = true;
+    start();
+  } catch (e) {
+    $("ble-msg").textContent = `Not connected: ${e.message}`;
+  }
+}
+
+/** The device dropped the link (out of range, reset): retry in the background. */
+async function bleReconnect() {
+  ble.req = ble.resp = null;
+  $("banner").style.display = "block";
+  for (let i = 0; i < 30 && ble.device && !ble.device.gatt.connected; i++) {
+    try { await bleConnectGatt(); return; }
+    catch (e) { await new Promise((r) => setTimeout(r, 2000)); }
+  }
+  if (!ble.req) {
+    $("ble-card").hidden = false;
+    $("ble-msg").textContent = "Connection lost. Connect again.";
+  }
+}
+
+function toast(msg, isError) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "show" + (isError ? " error" : "");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (el.className = ""), isError ? 4000 : 1800);
+}
+
+/* ---------- state polling + display ---------- */
+async function poll() {
+  try {
+    state = await api("GET", "/api/state");
+    stateAt = performance.now();
+    failures = 0;
+    $("banner").style.display = "none";
+    updateControls();
+  } catch (e) {
+    if (++failures >= OFFLINE_AFTER) $("banner").style.display = "block";
+  } finally {
+    setTimeout(poll, POLL_MS);
+  }
+}
+
+function remainingNow() {
+  if (!state) return 0;
+  if (state.state !== "running") return state.remaining_ms;
+  return Math.max(0, state.remaining_ms - (performance.now() - stateAt));
+}
+
+function fmt(ms) {
+  const tenths = Math.floor(ms / 100) % 10;
+  let s = Math.ceil(ms / 1000);
+  if (ms < 10000 && state && state.state === "running") s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  let txt = h ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
+  if (ms < 10000 && state && state.state === "running") txt += "." + tenths;
+  return txt;
+}
+
+function render() {
+  if (state) {
+    const rem = remainingNow();
+    const time = $("time");
+    time.textContent = fmt(rem);
+    time.className = "time" + (state.state === "finished" ? " finished" : "");
+    const total = state.total_ms || 1;
+    const bar = $("bar");
+    bar.firstElementChild.style.width = (100 * (1 - rem / total)).toFixed(2) + "%";
+    bar.className = "bar" + (state.accelerating ? " accel" : "");
+    let sub = "";
+    if (state.state === "running") sub = state.accelerating ? `Speeding up – blink every ${state.period_ms} ms` : `Blink every ${state.period_ms} ms`;
+    else if (state.state === "paused") sub = "Paused";
+    else if (state.state === "finished") sub = state.alarm_active ? "Time is up!" : "Time is up (alarm silenced)";
+    else sub = "Ready";
+    $("sub").textContent = sub;
+    drawChart(rem);
+  }
+  requestAnimationFrame(render);
+}
+
+function updateControls() {
+  const s = state.state;
+  const badge = $("badge");
+  badge.textContent = s;
+  badge.className = "badge " + s;
+  $("b-start").disabled = !(s === "idle" || s === "finished");
+  $("b-pause").disabled = s !== "running";
+  $("b-resume").disabled = s !== "paused";
+  $("b-stop").disabled = s === "idle";
+  $("b-ack").disabled = s !== "finished";
+  $("b-test").disabled = s !== "idle";
+  const locked = s === "running" || s === "paused";
+  document.querySelectorAll(".timing").forEach((el) => (el.disabled = locked));
+  $("lock-note").hidden = !locked;
+}
+
+async function command(cmd) {
+  try {
+    state = await api("POST", "/api/cmd", { cmd });
+    stateAt = performance.now();
+    updateControls();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/* ---------- settings form ---------- */
+function fillForm(c) {
+  const s = Math.round(c.total_ms / 1000);
+  $("dur-h").value = Math.floor(s / 3600);
+  $("dur-m").value = Math.floor(s / 60) % 60;
+  $("dur-s").value = s % 60;
+  $("accel").value = c.accel_from_ms / 1000;
+  $("curve").value = c.curve;
+  $("steps").value = c.steps;
+  $("base").value = c.base_period_ms;
+  $("min").value = c.min_period_ms;
+  $("duty").value = c.duty_pct;
+  $("color").value = c.color;
+  $("volume").value = c.volume_pct;
+  $("end").value = c.end_signal;
+  $("alarm").value = c.alarm_ms / 1000;
+  $("beep-always").checked = c.beep_always;
+  $("vol-val").textContent = c.volume_pct + " %";
+  updateStepsField();
+  dirty = false;
+}
+
+function num(id) {
+  const v = Number($(id).value);
+  return Number.isFinite(v) ? v : NaN;
+}
+
+function readForm() {
+  const total = ((num("dur-h") * 60 + num("dur-m")) * 60 + num("dur-s")) * 1000;
+  return {
+    total_ms: Math.round(total),
+    accel_from_ms: Math.round(num("accel") * 1000),
+    curve: $("curve").value,
+    steps: num("steps"),
+    base_period_ms: num("base"),
+    min_period_ms: num("min"),
+    duty_pct: num("duty"),
+    color: $("color").value,
+    volume_pct: num("volume"),
+    end_signal: $("end").value,
+    alarm_ms: Math.round(num("alarm") * 1000),
+    beep_always: $("beep-always").checked,
+  };
+}
+
+/** Client-side checks give quick feedback; the device validates again. */
+function validate(c) {
+  for (const [k, v] of Object.entries(c)) {
+    if (typeof v === "number" && (!Number.isFinite(v) || v < 0)) return `Invalid value: ${k}`;
+  }
+  if (c.total_ms < 1000) return "Duration must be at least 1 second.";
+  if (c.total_ms > 24 * 3600 * 1000) return "Duration must be at most 24 hours.";
+  if (c.accel_from_ms > c.total_ms) return "Speed-up threshold must not exceed the duration.";
+  if (c.min_period_ms > c.base_period_ms) return "Fastest period must not exceed the normal period.";
+  return null;
+}
+
+async function save(ev) {
+  ev.preventDefault();
+  const c = readForm();
+  const locked = state && (state.state === "running" || state.state === "paused");
+  // While running only cosmetic fields may change - do not send timing fields at all.
+  const body = locked
+    ? { color: c.color, volume_pct: c.volume_pct, end_signal: c.end_signal, beep_always: c.beep_always }
+    : c;
+  const err = locked ? null : validate(c);
+  if (err) { toast(err, true); return; }
+  try {
+    config = await api("POST", "/api/config", body);
+    fillForm(config);
+    toast("Saved");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function updateStepsField() {
+  $("steps").closest("label").style.display = $("curve").value === "steps" ? "" : "none";
+}
+
+/* ---------- chart: period vs. time (same model as tempo.c) ---------- */
+function period(c, rem) {
+  const A = c.accel_from_ms, Tb = c.base_period_ms, Tm = c.min_period_ms;
+  if (A <= 0 || rem > A || Tm >= Tb) return Tb;
+  const x = rem / A;
+  if (c.curve === "linear") return Tm + (Tb - Tm) * x;
+  if (c.curve === "exp") return Tm * Math.pow(Tb / Tm, x);
+  const n = c.steps;
+  const k = Math.max(0, Math.min(n - 1, Math.ceil(x * n) - 1));
+  return Tm * Math.pow(Tb / Tm, k / (n - 1));
+}
+
+function drawChart(remaining) {
+  const cv = $("chart");
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+
+  const c = readForm();
+  if (validate(c)) return;
+  const css = getComputedStyle(document.documentElement);
+  const L = 44, R = 8, T = 8, B = 22, pw = w - L - R, ph = h - T - B;
+  const total = c.total_ms, ymax = c.base_period_ms * 1.05;
+  const X = (rem) => L + (1 - rem / total) * pw;
+  const Y = (t) => T + (1 - t / ymax) * ph;
+
+  g.font = "11px system-ui"; g.fillStyle = css.getPropertyValue("--muted");
+  g.strokeStyle = css.getPropertyValue("--line"); g.lineWidth = 1;
+  g.strokeRect(L, T, pw, ph);
+  g.fillText(c.base_period_ms + " ms", 2, Y(c.base_period_ms) + 4);
+  g.fillText(c.min_period_ms + " ms", 2, Y(c.min_period_ms) + 4);
+  g.fillText("start", L, h - 6);
+  g.fillText("end", L + pw - 20, h - 6);
+  if (c.accel_from_ms > 0 && c.accel_from_ms < total) {
+    g.setLineDash([4, 4]);
+    g.beginPath(); g.moveTo(X(c.accel_from_ms), T); g.lineTo(X(c.accel_from_ms), T + ph); g.stroke();
+    g.setLineDash([]);
+  }
+
+  g.strokeStyle = css.getPropertyValue("--accent"); g.lineWidth = 2;
+  g.beginPath();
+  const N = Math.max(50, Math.floor(pw));
+  for (let i = 0; i <= N; i++) {
+    const rem = total * (1 - i / N);
+    const y = Y(period(c, rem));
+    i ? g.lineTo(X(rem), y) : g.moveTo(X(rem), y);
+  }
+  g.stroke();
+
+  if (state && (state.state === "running" || state.state === "paused") && !dirty) {
+    const x = X(Math.min(remaining, total));
+    g.fillStyle = css.getPropertyValue("--bad");
+    g.beginPath(); g.arc(x, Y(period(c, remaining)), 5, 0, 2 * Math.PI); g.fill();
+  }
+}
+
+/* ---------- wiring ---------- */
+["start", "pause", "resume", "stop", "ack"].forEach((cmd) =>
+  $("b-" + cmd).addEventListener("click", () => command(cmd)));
+$("form").addEventListener("submit", save);
+$("form").addEventListener("input", () => { dirty = true; });
+$("curve").addEventListener("change", updateStepsField);
+$("volume").addEventListener("input", () => ($("vol-val").textContent = $("volume").value + " %"));
+$("b-reset").addEventListener("click", () => config && fillForm(config));
+$("b-test").addEventListener("click", () =>
+  api("POST", "/api/preview", { volume_pct: num("volume") }).catch((e) => toast(e.message, true)));
+
+let started = false;
+
+/** Loads the configuration and starts polling once a transport is available. */
+async function start() {
+  if (started) return;
+  started = true;
+  for (;;) {
+    try {
+      config = await api("GET", "/api/config");
+      fillForm(config);
+      $("b-save").disabled = $("b-reset").disabled = false;
+      break;
+    } catch (e) {
+      $("banner").style.display = "block";
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  api("GET", "/api/info").then((i) => {
+    const net = `${i.mode === "ap" ? "Access point" : "Network"} ${i.ssid} · ${i.ip}`;
+    $("info").textContent = BLE ? `Bluetooth ${i.ble_name} · ${net} · build ${i.build}`
+                                : `${net} · Bluetooth ${i.ble_name} · build ${i.build}`;
+  }).catch(() => {});
+  poll();
+  requestAnimationFrame(render);
+}
+
+if (BLE) {
+  // Until connected: only the Connect button works (start() / poll() enable the rest).
+  document.querySelectorAll("main button").forEach((b) => (b.disabled = b.id !== "b-connect"));
+  $("ble-card").hidden = false;
+  if (!navigator.bluetooth) {
+    $("b-connect").disabled = true;
+    $("ble-msg").textContent = "This browser does not support WebBluetooth. Use Chrome or Edge (desktop or Android).";
+  }
+  $("b-connect").addEventListener("click", bleConnect);
+} else {
+  start();
+}
+</script>
+</body>
+</html>
